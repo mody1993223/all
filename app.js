@@ -1,6 +1,6 @@
 import 'dotenv/config';
 
-‏process.env.SUPPRESS_NO_CONFIG_WARNING = 'true';
+process.env.SUPPRESS_NO_CONFIG_WARNING = 'true';
 
 // ==================================================
 // تنظيف رسائل الكونسول غير المهمة
