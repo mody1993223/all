@@ -1,35 +1,23 @@
 import 'dotenv/config';
 
-process.env.SUPPRESS_NO_CONFIG_WARNING = 'true';
+‏process.env.SUPPRESS_NO_CONFIG_WARNING = 'true';
 
-// ================== تنظيف الكونسول ==================
+// ==================================================
+// تنظيف رسائل الكونسول غير المهمة
+// ==================================================
 
 const originalLog = console.log.bind(console);
 const originalWarn = console.warn.bind(console);
 const originalError = console.error.bind(console);
 
 const HIDE_LOGS = [
-  '[DEBUG]',
-  '[WARN]',
-  'DEBUG',
-  'WARN',
-  'CleanUp',
-  'Synchronise',
-  'GroupAudioCountUpdated',
-  'MessageUpdate',
-  'Websocket',
-  'TipAdd',
-  'Message from self ignoring',
-  'Store Reset',
-  'apiKey will be required',
-  'APIKey will be required',
-  'No configurations found',
-  'SUPPRESS_NO_CONFIG_WARNING',
-  'Logged in [profile:',
-  'channel that was not cached',
-  'privateMessageSubscription',
-  'channelMessageSubscription',
-  'tipChannelSubscription'
+  '[DEBUG]', '[WARN]', 'DEBUG', 'WARN', 'CleanUp', 'Synchronise',
+  'GroupAudioCountUpdated', 'MessageUpdate', 'Websocket', 'TipAdd',
+  'Message from self ignoring', 'Store Reset', 'apiKey will be required',
+  'APIKey will be required', 'No configurations found',
+  'SUPPRESS_NO_CONFIG_WARNING', 'Logged in [profile:',
+  'channel that was not cached', 'privateMessageSubscription',
+  'channelMessageSubscription', 'tipChannelSubscription'
 ];
 
 function shouldHide(text) {
@@ -38,10 +26,7 @@ function shouldHide(text) {
 
 console.log = (...args) => {
   const text = args.map(String).join(' ');
-
-  if (shouldHide(text)) return;
-
-  originalLog(...args);
+  if (!shouldHide(text)) originalLog(...args);
 };
 
 console.info = console.log;
@@ -49,867 +34,1053 @@ console.debug = console.log;
 
 console.warn = (...args) => {
   const text = args.map(String).join(' ');
-
-  if (shouldHide(text)) return;
-
-  originalWarn(...args);
+  if (!shouldHide(text)) originalWarn(...args);
 };
 
 console.error = (...args) => {
   const text = args.map(String).join(' ');
-
-  if (shouldHide(text)) return;
-
-  originalError(...args);
+  if (!shouldHide(text)) originalError(...args);
 };
 
 const stdoutWrite = process.stdout.write.bind(process.stdout);
 const stderrWrite = process.stderr.write.bind(process.stderr);
 
 process.stdout.write = (chunk, encoding, callback) => {
-  const text = String(chunk);
-
-  if (shouldHide(text)) return true;
-
+  if (shouldHide(String(chunk))) return true;
   return stdoutWrite(chunk, encoding, callback);
 };
 
 process.stderr.write = (chunk, encoding, callback) => {
-  const text = String(chunk);
-
-  if (shouldHide(text)) return true;
-
+  if (shouldHide(String(chunk))) return true;
   return stderrWrite(chunk, encoding, callback);
 };
 
-// ================== استيراد wolf.js ==================
+// ==================================================
+// استيراد مكتبة WOLF
+// ==================================================
 
 const wolfjs = await import('wolf.js');
 const { WOLF } = wolfjs.default || wolfjs;
 
-// =========================================================================
-// ================== 🎮 إعدادات الحسابات ==================
-// =========================================================================
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-const TRACKED_BOT_ID = 80277459;
-const RACE_ROOM_ID = 18654218;
+// ==================================================
+// لوحة التحكم العامة
+// ==================================================
 
-// إذا بدأ الحساب ولم تصل رسالة انتهاء السباق خلال دقيقتين
-const RACE_END_TIMEOUT_MS = 120 * 1000;
+const ALL_ACCOUNTS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 
-// إذا لم تصل رسالة اكتمال الطاقة، يعتبر الحساب جاهزًا بعد 11 دقيقة
-const ENERGY_FALLBACK_MS = 11 * 60 * 1000;
+// تحكم مستقل في الحسابات المشاركة بكل دورة
+const CITY_ACCOUNTS = [];
+const AIRPLANE_ACCOUNTS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+const GRAND_COLLECT_ACCOUNTS = [1, 2, 3, 4];
+const GRAND_STEAL_ATTACK_ACCOUNTS = [1, 2, 3, 4];
+const GRAND_LOTTERY_ACCOUNTS = [1, 2, 3, 4];
+
+const MAIN_ROOM = {
+  channelId: 569,
+  targetUserId: 84520028
+};
+
+const SECOND_ROOM = {
+  channelId: 13219769,
+  targetUserId: 76023171
+};
+
+const CHECK_ROOM = {
+  channelId: 445,
+  targetUserId: 84520026
+};
+
+const STEAL_ROOM = {
+  channelId: 18654218
+};
+
+const AIRPLANE_ROOM_ID = 569;
+const GRAND_ROOM_ID = 569;
+
+// ضع أسماء حسابات المدينة التي تريد نقلها إلى الغرفة الثانية
+const SPECIAL_ROOM_USERS = [];
+const specialUsersSet = new Set(SPECIAL_ROOM_USERS);
+
+function isEnabled(list, index) {
+  return list.includes(Number(index));
+}
+
+
+// ==================================================
+// مدير مركزي لدورات قراند
+// - طابور مستقل لقراند لكل حساب.
+// - لا تتداخل أوامر قراند على الحساب نفسه.
+// - 15 ثانية بين كل حساب والحساب التالي داخل الدورة.
+// - جمع كل دقيقة و10 ثوانٍ بعد انتهاء الدورة.
+// - سرقة وهجوم كل دقيقتين و10 ثوانٍ بعد انتهاء الدورة.
+// - 10 ثوانٍ بين السرقة والهجوم للحساب نفسه.
+// ==================================================
+const grandStealCycleCounter = new Map();
+const GRAND_ACCOUNT_GAP_MS = 15 * 1000;
+const GRAND_COMMAND_GAP_MS = 10 * 1000;
+const GRAND_COLLECT_INTERVAL_MS = 70 * 1000;
+const GRAND_STEAL_ATTACK_INTERVAL_MS = 130 * 1000;
+const GRAND_LOTTERY_INTERVAL_MS = 65 * 1000;
+const GRAND_LOTTERY_NUMBER_DELAY_MS = 10 * 1000;
+
+const GRAND_BOTS = new Map();
+let grandSchedulersStarted = false;
+
+function registerGrandBot(index, name, send, isTerminated) {
+  const accountIndex = Number(index);
+  const oldBot = GRAND_BOTS.get(accountIndex);
+
+  GRAND_BOTS.set(accountIndex, {
+    index: accountIndex,
+    name,
+    send,
+    isTerminated,
+    // نحافظ على الطابور القديم عند إعادة الاتصال.
+    grandQueue: oldBot?.grandQueue || Promise.resolve()
+  });
+}
+
+function getGrandBots(accountIndexes) {
+  return [...new Set(accountIndexes.map(Number))]
+    .sort((a, b) => a - b)
+    .map(index => GRAND_BOTS.get(index))
+    .filter(bot => bot && !bot.isTerminated());
+}
+
+function enqueueGrandTask(bot, taskName, task) {
+  const run = async () => {
+    if (bot.isTerminated()) return false;
+
+    try {
+      return await task();
+    } catch (error) {
+      console.error(
+        `[قراند] ❌ [${bot.name}] خطأ في ${taskName}:`,
+        error?.message || error
+      );
+      return false;
+    }
+  };
+
+  bot.grandQueue = bot.grandQueue.then(run, run);
+  return bot.grandQueue;
+}
+
+async function runGrandAccountsInOrder(accountIndexes, taskName, taskFactory) {
+  const bots = getGrandBots(accountIndexes);
+
+  for (let position = 0; position < bots.length; position++) {
+    const bot = bots[position];
+
+    // ننتظر انتهاء مهمة قراند السابقة للحساب نفسه قبل تنفيذ الجديدة.
+    await enqueueGrandTask(
+      bot,
+      taskName,
+      () => taskFactory(bot)
+    );
+
+    if (position < bots.length - 1) {
+      await sleep(GRAND_ACCOUNT_GAP_MS);
+    }
+  }
+}
+
+async function grandCollectScheduler() {
+  while (true) {
+    try {
+      await runGrandAccountsInOrder(
+        GRAND_COLLECT_ACCOUNTS,
+        'جمع',
+        bot => bot.send(GRAND_ROOM_ID, '!قراند جمع 5')
+      );
+    } catch (error) {
+      console.error(
+        '[قراند جمع] ❌ خطأ في الدورة المركزية:',
+        error?.message || error
+      );
+    }
+
+    // يبدأ حساب الدقيقة و10 ثوانٍ بعد آخر حساب.
+    await sleep(GRAND_COLLECT_INTERVAL_MS);
+  }
+}
+
+async function grandStealAttackScheduler() {
+  while (true) {
+    try {
+      await runGrandAccountsInOrder(
+        GRAND_STEAL_ATTACK_ACCOUNTS,
+        'سرقة وهجوم',
+        async bot => {
+          const stealSent = await bot.send(
+            GRAND_ROOM_ID,
+            '!قراند سرقة 5'
+          );
+
+          await sleep(GRAND_COMMAND_GAP_MS);
+
+          if (bot.isTerminated()) return false;
+
+          const attackSent = await bot.send(
+  GRAND_ROOM_ID,
+  '!قراند هجوم 5'
+);
+
+if (attackSent) {
+  const cycle = (grandStealCycleCounter.get(bot.index) || 0) + 1;
+  grandStealCycleCounter.set(bot.index, cycle);
+
+  if (cycle >= 3) {
+    grandStealCycleCounter.set(bot.index, 0);
+
+    await sleep(10000);
+
+    if (!bot.isTerminated()) {
+      await bot.send(
+        GRAND_ROOM_ID,
+        '!قراند سلاح تجهيز 30'
+      );
+    }
+  }
+}
+
+return Boolean(stealSent && attackSent);
+        }
+      );
+    } catch (error) {
+      console.error(
+        '[قراند سرقة وهجوم] ❌ خطأ في الدورة المركزية:',
+        error?.message || error
+      );
+    }
+
+    // يبدأ حساب الدقيقتين و10 ثوانٍ بعد آخر حساب.
+    await sleep(GRAND_STEAL_ATTACK_INTERVAL_MS);
+  }
+}
+
+async function grandLotteryScheduler() {
+  while (true) {
+    try {
+      await runGrandAccountsInOrder(
+        GRAND_LOTTERY_ACCOUNTS,
+        'اليانصيب',
+        async bot => {
+          const lotterySent = await bot.send(
+            GRAND_ROOM_ID,
+            '!قراند يانصيب اسطوري'
+          );
+
+          await sleep(GRAND_LOTTERY_NUMBER_DELAY_MS);
+
+          if (bot.isTerminated()) return false;
+
+          const numberSent = await bot.send(
+            GRAND_ROOM_ID,
+            '5'
+          );
+
+          return Boolean(lotterySent && numberSent);
+        }
+      );
+    } catch (error) {
+      console.error(
+        '[قراند يانصيب] ❌ خطأ في الدورة المركزية:',
+        error?.message || error
+      );
+    }
+
+    await sleep(GRAND_LOTTERY_INTERVAL_MS);
+  }
+}
+
+function startGrandSchedulersOnce() {
+  if (grandSchedulersStarted) return;
+  grandSchedulersStarted = true;
+
+  // نعطي الحسابات وقتًا كافيًا لتسجيل الدخول قبل أول دورة.
+  setTimeout(() => {
+    grandCollectScheduler().catch(error => {
+      console.error(
+        '[قراند جمع] ❌ توقف غير متوقع:',
+        error?.message || error
+      );
+    });
+
+    grandStealAttackScheduler().catch(error => {
+      console.error(
+        '[قراند سرقة وهجوم] ❌ توقف غير متوقع:',
+        error?.message || error
+      );
+    });
+
+    grandLotteryScheduler().catch(error => {
+      console.error(
+        '[قراند يانصيب] ❌ توقف غير متوقع:',
+        error?.message || error
+      );
+    });
+  }, 35000);
+}
+
+// ==================================================
+// الحسابات
+// ==================================================
 
 const ACCOUNTS = [
-  {
-    email: process.env.U_MAIL_1,
-    password: process.env.U_PASS_1,
-    name: 'King',
-    id: 38770375,
-    index: 1,
-    sChannel: 18654218
-  },
-  {
-    email: process.env.U_MAIL_2,
-    password: process.env.U_PASS_2,
-    name: 'KSA',
-    id: 27112980,
-    index: 2,
-    sChannel: 18654218
-  },
-  {
-    email: process.env.U_MAIL_3,
-    password: process.env.U_PASS_3,
-    name: 'MKH',
-    id: 1780249,
-    index: 3,
-    sChannel: 18654218
-  },
-  {
-    email: process.env.U_MAIL_4,
-    password: process.env.U_PASS_4,
-    name: 'SAA',
-    id: 2251312,
-    index: 4,
-    sChannel: 18654218
-  },
-  {
-    email: process.env.U_MAIL_5,
-    password: process.env.U_PASS_5,
-    name: 'JDH',
-    id: 39043364,
-    index: 5,
-    sChannel: 18654218
-  },
-  {
-    email: process.env.U_MAIL_6,
-    password: process.env.U_PASS_6,
-    name: 'MLK',
-    id: 34648535,
-    index: 6,
-    sChannel: 18654218
-  },
-  {
-    email: process.env.U_MAIL_7,
-    password: process.env.U_PASS_7,
-    name: 'CRN',
-    id: 79996355,
-    index: 7,
-    sChannel: 18654218
-  },
-  {
-    email: process.env.U_MAIL_8,
-    password: process.env.U_PASS_8,
-    name: 'REX',
-    id: 34435550,
-    index: 8,
-    sChannel: 18654218
-  },
-  {
-    email: process.env.U_MAIL_9,
-    password: process.env.U_PASS_9,
-    name: 'LRD',
-    id: 15859439,
-    index: 9,
-    sChannel: 18654218
-  },
-  {
-    email: process.env.U_MAIL_10,
-    password: process.env.U_PASS_10,
-    name: 'ROY',
-    id: 32198971,
-    index: 10,
-    sChannel: 18654218
-  },
-  {
-    email: process.env.U_MAIL_11,
-    password: process.env.U_PASS_11,
-    name: 'EMP',
-    id: 39515341,
-    index: 11,
-    sChannel: 18654218
-  },
-  {
-    email: process.env.U_MAIL_12,
-    password: process.env.U_PASS_12,
-    name: 'NOR',
-    id: 2374823,
-    index: 12,
-    sChannel: 18654218
-  }
+  { index: 1, email: process.env.U_MAIL_1, password: process.env.U_PASS_1, allowedPlayers: ['King'] },
+  { index: 2, email: process.env.U_MAIL_2, password: process.env.U_PASS_2, allowedPlayers: ['KSA'] },
+  { index: 3, email: process.env.U_MAIL_3, password: process.env.U_PASS_3, allowedPlayers: ['MKH'] },
+  { index: 4, email: process.env.U_MAIL_4, password: process.env.U_PASS_4, allowedPlayers: ['SAA'] },
+  { index: 5, email: process.env.U_MAIL_5, password: process.env.U_PASS_5, allowedPlayers: ['JDH'] },
+  { index: 6, email: process.env.U_MAIL_6, password: process.env.U_PASS_6, allowedPlayers: ['MLK'] },
+  { index: 7, email: process.env.U_MAIL_7, password: process.env.U_PASS_7, allowedPlayers: ['CRN'] },
+  { index: 8, email: process.env.U_MAIL_8, password: process.env.U_PASS_8, allowedPlayers: ['REX'] },
+  { index: 9, email: process.env.U_MAIL_9, password: process.env.U_PASS_9, allowedPlayers: ['LRD'] },
+  { index: 10, email: process.env.U_MAIL_10, password: process.env.U_PASS_10, allowedPlayers: ['ROY'] },
+  { index: 11, email: process.env.U_MAIL_11, password: process.env.U_PASS_11, allowedPlayers: ['EMP'] },
+  { index: 12, email: process.env.U_MAIL_12, password: process.env.U_PASS_12, allowedPlayers: ['NOR'] },
+  { index: 13, email: process.env.U_MAIL_13, password: process.env.U_PASS_13, allowedPlayers: ['Passion'] },
+  { index: 14, email: process.env.U_MAIL_14, password: process.env.U_PASS_14, allowedPlayers: ['NOX'] }
 ];
 
-const ACTIVE_ACCOUNTS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+// ==================================================
+// إنشاء وتشغيل الحساب
+// ==================================================
 
-function isAccountActive(index) {
-  return ACTIVE_ACCOUNTS.includes(Number(index));
-}
+function createBot(config) {
+  const acc = {
+    index: Number(config.index),
+    name: config.allowedPlayers[0],
+    email: config.email,
+    password: config.password,
+    allowedPlayers: config.allowedPlayers
+  };
 
-function getFirstActiveIndex() {
-  const sorted = [...ACTIVE_ACCOUNTS].sort((a, b) => a - b);
-  return sorted.length > 0 ? sorted[0] : null;
-}
+  const PLAY_CHANNEL_ID = Number(config.channelId);
+  const CHECK_ROOM_ID = Number(CHECK_ROOM.channelId);
+  const STEAL_ROOM_ID = Number(STEAL_ROOM.channelId);
 
-function getNextActiveIndex(currentIndex) {
-  const sorted = [...ACTIVE_ACCOUNTS].sort((a, b) => a - b);
+  const botName = acc.name;
+  const accountIndex = acc.index;
 
-  if (sorted.length === 0) return null;
+  let client = null;
+  let clientGeneration = 0;
+  let globalTimer = 0;
+  let isLoggedIn = false;
+  let isReconnecting = false;
+  let reconnectTimer = null;
+  let readyTimeout = null;
 
-  const next = sorted.find(index => index > currentIndex);
+  const startedLoops = new Set();
+  let stopTimerStarted = false;
 
-  return next ?? sorted[0];
-}
+  const accountState = {
+    isTerminated: false
+  };
 
-const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+  // ==================================================
+  // طابور إرسال مستقل لهذا الحساب
+  // ==================================================
 
-// =========================================================================
-// ================== أدوات قراءة الرسائل ==================
-// =========================================================================
+  const sendQueue = [];
+  let isSendQueueProcessing = false;
 
-function getSenderId(message) {
-  return Number(
-    message.sourceSubscriberId ||
-    message.sourceUserId ||
-    message.sourceId ||
-    message.senderId ||
-    message.userId ||
-    0
-  );
-}
+  async function processSendQueue() {
+    if (isSendQueueProcessing) return;
 
-function getMessageText(message) {
-  return (
-    message.body ||
-    message.content ||
-    message.text ||
-    message.message ||
-    ''
-  ).toString().trim();
-}
+    isSendQueueProcessing = true;
 
-function getRoomId(message) {
-  return Number(
-    message.targetChannelId ||
-    message.targetGroupId ||
-    message.groupId ||
-    message.channelId ||
-    message.recipientGroupId ||
-    message.group?.id ||
-    message.channel?.id ||
-    0
-  );
-}
+    while (sendQueue.length > 0) {
+      const item = sendQueue.shift();
 
-function cleanText(text) {
-  return String(text || '')
-    .replace(/[\u200B-\u200F\uFEFF\u2060]/g, '')
-    .trim();
-}
+      try {
+        const result = await sendDirectAccount(
+          item.roomId,
+          item.command,
+          item.retryAfterReconnect
+        );
 
-// ================== التعرف على رسالة اكتمال الطاقة ==================
+        item.resolve(result);
+      } catch (error) {
+        item.resolve(false);
+        console.error(
+          `[${botName}] ❌ خطأ داخل طابور الإرسال:`,
+          error?.message || error
+        );
+      }
 
-function isEnergyReadyMessage(text) {
-  const body = cleanText(text).toLowerCase();
+      // فاصل أمان بين أوامر الحساب نفسه
+      if (sendQueue.length > 0 && !accountState.isTerminated) {
+        await sleep(2000);
+      }
+    }
 
-  return (
-    body.includes('your animal is back to full energy') ||
-    body.includes('animal is back to full energy') ||
-    body.includes('عاد حيوانك لطاقته الكاملة') ||
-    body.includes('عاد حيوانك إلى طاقته الكاملة') ||
-    body.includes('طاقته الكاملة') ||
-    body.includes('full energy')
-  );
-}
-
-// ================== استخراج آخر ID من نتيجة السباق ==================
-
-function extractLastIdFromRaceMessage(body) {
-  const cleanBody = cleanText(body);
-  const ids = [...cleanBody.matchAll(/\((\d+)\)/g)];
-
-  if (ids.length === 0) return null;
-
-  return ids[ids.length - 1][1];
-}
-
-// =========================================================================
-// ================== 🛡️ طابور الإرسال ==================
-// =========================================================================
-
-class SafeQueue {
-  constructor() {
-    this.queue = [];
-    this.isProcessing = false;
+    isSendQueueProcessing = false;
   }
 
-  async add(client, channelId, command, accountName = 'UNKNOWN') {
-    return new Promise((resolve) => {
-      this.queue.push({
-        client,
-        channelId,
+  function safeSendAccount(roomId, command, retryAfterReconnect = true) {
+    return new Promise(resolve => {
+      sendQueue.push({
+        roomId: Number(roomId),
         command,
-        accountName,
+        retryAfterReconnect,
         resolve
       });
 
-      this.process();
+      processSendQueue();
     });
   }
 
-  async process() {
-    if (this.isProcessing || this.queue.length === 0) return;
+  function startLoopOnce(name, loopFunction) {
+    if (startedLoops.has(name)) return;
+    startedLoops.add(name);
 
-    this.isProcessing = true;
+    loopFunction().catch(error => {
+      console.error(`[${botName}] ❌ خطأ غير متوقع في ${name}:`, error?.message || error);
+    });
+  }
 
-    const {
-      client,
-      channelId,
-      command,
-      accountName,
-      resolve
-    } = this.queue.shift();
+  function isDisconnectedError(error) {
+    const text = String(error?.message || error || '').toLowerCase();
 
-    let success = false;
+    return (
+      text.includes('bot is not logged in') ||
+      text.includes('not logged in') ||
+      text.includes('logged out') ||
+      text.includes('disconnected') ||
+      text.includes('connection lost') ||
+      text.includes('connection closed') ||
+      text.includes('socket closed') ||
+      text.includes('websocket closed') ||
+      text.includes('not connected') ||
+      text.includes('connection terminated')
+    );
+  }
+
+  function cleanOldClient() {
+    if (!client) return;
 
     try {
-      await client.messaging.sendChannelMessage(
-        Number(channelId),
-        command
-      );
-
-      console.log(`📤 [${accountName}] ${command}`);
-
-      success = true;
-
-      // حماية بسيطة بين عمليات الإرسال
-      await sleep(2000);
-
-    } catch (err) {
-      console.error(
-        `❌ [${accountName}] خطأ إرسال: ${err.message}`
-      );
+      client.removeAllListeners();
+    } catch {
+      // تجاهل
     }
 
-    this.isProcessing = false;
-
-    resolve(success);
-
-    this.process();
-  }
-}
-
-const globalQueue = new SafeQueue();
-
-// =========================================================================
-// ================== 🚦 مدير السباق والطاقة ==================
-// =========================================================================
-
-class RaceManager {
-  constructor() {
-    // رقم الحساب الذي عليه الدور
-    this.currentTurnIndex = 1;
-
-    // الحسابات المتصلة
-    this.clientsMap = new Map();
-
-    // حالة كل حساب
-    this.accountStates = new Map();
-
-    // قفل يمنع تشغيل حسابين بنفس الوقت
-    this.isRaceRunning = false;
-
-    // رقم الحساب الموجود في السباق حاليًا
-    this.activeRaceIndex = null;
-
-    // منع تكرار معالجة نتيجة السباق
-    this.lastRaceId = null;
-    this.lastRaceTime = 0;
-
-    // يمنع تشغيل النظام أكثر من مرة
-    this.hasStarted = false;
-
-    // مؤقت عدم وصول رسالة انتهاء السباق
-    this.raceWatchdog = null;
-
-    // مؤقت انتظار استرجاع الطاقة
-    this.energyWaitTimer = null;
-    this.energyWaitIndex = null;
+    client = null;
   }
 
-  // ================== تسجيل الحساب ==================
+  async function waitUntilLoggedIn(timeoutMs = 45000) {
+    const startedAt = Date.now();
 
-  registerClient(index, config, client, triggerFunc) {
-    this.clientsMap.set(index, {
-      config,
-      client,
-      triggerFunc
+    while (!isLoggedIn && !accountState.isTerminated) {
+      if (Date.now() - startedAt >= timeoutMs) return false;
+      await sleep(500);
+    }
+
+    return isLoggedIn;
+  }
+
+  function scheduleReconnect(reason = 'فقد الاتصال') {
+    if (accountState.isTerminated) return;
+    if (isLoggedIn || isReconnecting || reconnectTimer) return;
+
+    console.log(`[${botName}] ⚠️ ${reason}، ستتم إعادة إنشاء الاتصال بعد 5 ثوانٍ...`);
+
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+
+      loginWithFreshClient(reason).catch(error => {
+        console.error(`[${botName}] ❌ خطأ أثناء إعادة الاتصال:`, error?.message || error);
+      });
+    }, 5000);
+  }
+
+  async function handleReady(generation) {
+    if (generation !== clientGeneration || accountState.isTerminated) return;
+
+    const wasReconnect = startedLoops.size > 0;
+
+    isLoggedIn = true;
+    isReconnecting = false;
+
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+
+    if (readyTimeout) {
+      clearTimeout(readyTimeout);
+      readyTimeout = null;
+    }
+
+    console.log(`✅ الحساب [${botName}] شبك بنجاح!`);
+
+    if (wasReconnect) {
+      console.log(`[${botName}] ♻️ تمت استعادة الاتصال باستخدام عميل جديد.`);
+    }
+
+    // مهام المدينة
+    if (isEnabled(CITY_ACCOUNTS, accountIndex)) {
+      startLoopOnce('دورة مهام المدينة', mainActionLoop);
+      startLoopOnce('دورة فتح الصناديق', openBoxLoop);
+      startLoopOnce('دورة فحص الجهاز', checkLoop);
+      startLoopOnce('دورة سرقة المدينة', stealLoop);
+      startLoopOnce('الفحص الأولي للصناديق', async () => {
+        await sendBoxCommand();
+      });
+    }
+
+    // مهام الطائرة
+    if (isEnabled(AIRPLANE_ACCOUNTS, accountIndex)) {
+      startLoopOnce('دورة الطائرة', airplaneLoop);
+    }
+
+    // تسجيل الحساب في مدير قراند المركزي.
+    // الإرسال نفسه يمر عبر طابور هذا الحساب، لذلك لا تتداخل أوامره.
+    if (
+      isEnabled(GRAND_COLLECT_ACCOUNTS, accountIndex) ||
+      isEnabled(GRAND_STEAL_ATTACK_ACCOUNTS, accountIndex) ||
+      isEnabled(GRAND_LOTTERY_ACCOUNTS, accountIndex)
+    ) {
+      registerGrandBot(
+        accountIndex,
+        botName,
+        safeSendAccount,
+        () => accountState.isTerminated
+      );
+
+      startGrandSchedulersOnce();
+    }
+
+    startStopTimer();
+  }
+
+  async function loginWithFreshClient(reason = 'التشغيل الأول') {
+    if (accountState.isTerminated) return false;
+    if (isLoggedIn || isReconnecting) return false;
+
+    isReconnecting = true;
+    isLoggedIn = false;
+
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+
+    if (readyTimeout) {
+      clearTimeout(readyTimeout);
+      readyTimeout = null;
+    }
+
+    cleanOldClient();
+    clientGeneration++;
+
+    const generation = clientGeneration;
+    const newClient = new WOLF();
+    client = newClient;
+
+    console.log(`[${botName}] 🔄 إنشاء اتصال جديد — السبب: ${reason}`);
+
+    newClient.on('ready', async () => {
+      await handleReady(generation);
     });
 
-    if (!this.accountStates.has(index)) {
-      this.accountStates.set(index, {
-        energyReady: true,
-        inRace: false,
-        lastStartedAt: 0,
-        lastFinishedAt: 0
-      });
-    }
+    newClient.on('error', error => {
+      if (generation !== clientGeneration || accountState.isTerminated) return;
 
-    console.log(`🧩 تم تسجيل الحساب ${config.name} في المدير.`);
+      const errorMessage = String(error?.message || error || '');
+      if (errorMessage) console.error(`[${botName}] ⚠️ خطأ في العميل: ${errorMessage}`);
 
-    // إذا كان النظام ينتظر هذا الحساب حتى يتصل
-    if (
-      this.hasStarted &&
-      !this.isRaceRunning &&
-      this.currentTurnIndex === index
-    ) {
-      this.tryStartCurrentTurn();
-    }
-  }
-
-  // ================== جلب حالة الحساب ==================
-
-  getState(index) {
-    if (!this.accountStates.has(index)) {
-      this.accountStates.set(index, {
-        energyReady: true,
-        inRace: false,
-        lastStartedAt: 0,
-        lastFinishedAt: 0
-      });
-    }
-
-    return this.accountStates.get(index);
-  }
-
-  // ================== بدء النظام ==================
-
- start() {
-  if (this.hasStarted) return;
-
-  const firstActiveIndex = getFirstActiveIndex();
-
-  if (firstActiveIndex === null) {
-    console.log('❌ لا يوجد أي حساب مفعّل.');
-    return;
-  }
-
-  this.hasStarted = true;
-  this.currentTurnIndex = firstActiveIndex;
-
-  console.log(`🚀 بدء نظام السباق من الحساب رقم ${firstActiveIndex}.`);
-
-  this.tryStartCurrentTurn();
-}
-
-  // ================== تنظيف مؤقت انتهاء السباق ==================
-
-  clearRaceWatchdog() {
-    if (this.raceWatchdog) {
-      clearTimeout(this.raceWatchdog);
-      this.raceWatchdog = null;
-    }
-  }
-
-  // ================== تشغيل مؤقت انتهاء السباق ==================
-
-  startRaceWatchdog(index) {
-    this.clearRaceWatchdog();
-
-    this.raceWatchdog = setTimeout(() => {
-      if (
-        this.isRaceRunning &&
-        this.activeRaceIndex === index
-      ) {
-        const bot = this.clientsMap.get(index);
-        const state = this.getState(index);
-
-        console.log(
-          `⚠️ لم تصل رسالة انتهاء السباق لـ ${
-            bot?.config?.name || index
-          } خلال ${RACE_END_TIMEOUT_MS / 1000} ثانية، سيتم الانتقال للحساب التالي.`
-        );
-
-        state.inRace = false;
-        state.energyReady = false;
-
-        // نبدأ احتساب الطاقة احتياطيًا من وقت التجاوز
-        state.lastFinishedAt = Date.now();
-
-        this.isRaceRunning = false;
-        this.activeRaceIndex = null;
-
-      const nextActiveIndex = getNextActiveIndex(index);
-
-if (nextActiveIndex === null) {
-  console.log('❌ لا يوجد حساب مفعّل للانتقال إليه.');
-  return;
-}
-
-this.currentTurnIndex = nextActiveIndex;
-
-        this.tryStartCurrentTurn();
+      if (isDisconnectedError(error)) {
+        isLoggedIn = false;
+        isReconnecting = false;
+        scheduleReconnect('انقطع اتصال العميل');
       }
-    }, RACE_END_TIMEOUT_MS);
-  }
+    });
 
-  // ================== تنظيف مؤقت الطاقة ==================
+    try {
+      const loginResult = newClient.login(acc.email, acc.password);
+      if (loginResult && typeof loginResult.then === 'function') {
+        await loginResult;
+      }
+    } catch (error) {
+      if (generation !== clientGeneration) return false;
 
-  clearEnergyWaitTimer() {
-    if (this.energyWaitTimer) {
-      clearTimeout(this.energyWaitTimer);
-      this.energyWaitTimer = null;
+      isLoggedIn = false;
+      isReconnecting = false;
+
+      console.error(`[${botName}] ❌ فشل طلب تسجيل الدخول:`, error?.message || error);
+      scheduleReconnect('فشل طلب تسجيل الدخول');
+      return false;
     }
 
-    this.energyWaitIndex = null;
+    readyTimeout = setTimeout(() => {
+      if (generation !== clientGeneration || accountState.isTerminated || isLoggedIn) return;
+
+      console.log(`[${botName}] ⚠️ لم يصل ready خلال المهلة، سيتم استبدال العميل.`);
+
+      isLoggedIn = false;
+      isReconnecting = false;
+      clientGeneration++;
+      cleanOldClient();
+      scheduleReconnect('لم يكتمل تسجيل الدخول');
+    }, 25000);
+
+    return true;
   }
 
-  // ================== جدولة الاحتياط الخاص بالطاقة ==================
+  async function sendDirectAccount(roomId, command, retryAfterReconnect = true) {
+    if (accountState.isTerminated && command !== '!مد ايقاف') return false;
 
-  scheduleEnergyFallback(index, remainingMs) {
-    this.clearEnergyWaitTimer();
-
-    this.energyWaitIndex = index;
-
-    this.energyWaitTimer = setTimeout(() => {
-      if (
-        this.isRaceRunning ||
-        this.currentTurnIndex !== index ||
-        this.energyWaitIndex !== index
-      ) {
-        return;
+    if (!isLoggedIn || !client) {
+      if (!isReconnecting) {
+        scheduleReconnect(`الحساب غير متصل قبل إرسال: ${command}`);
       }
 
-      const bot = this.clientsMap.get(index);
-      const state = this.getState(index);
+      const connected = await waitUntilLoggedIn(50000);
 
-      state.energyReady = true;
-
-      this.energyWaitTimer = null;
-      this.energyWaitIndex = null;
-
-      console.log(
-        `✅ [طاقة احتياطية] تم اعتبار ${
-          bot?.config?.name || index
-        } جاهزًا بعد مرور 11 دقيقة.`
-      );
-
-      this.tryStartCurrentTurn();
-
-    }, Math.max(0, remainingMs));
-  }
-
-  // ================== محاولة تشغيل الحساب صاحب الدور ==================
-
-  async tryStartCurrentTurn() {
-    // لا يمكن تشغيل حساب جديد أثناء وجود سباق
-    if (this.isRaceRunning) return;
-
-  
-   const turnIndex = this.currentTurnIndex;
-const currentBot = this.clientsMap.get(turnIndex);
-
-if (!currentBot) {
-
-    const nextActive = getNextActiveIndex(turnIndex);
-
-    if (nextActive === null) {
-        console.log('❌ لا يوجد أي حساب مفعّل.');
-        return;
+      if (!connected || !client) {
+        originalError(`❌ [${botName}] تعذر إرسال الأمر لأن الحساب لم يتصل خلال المهلة: ${command}`);
+        return false;
+      }
     }
 
-    console.log(`⏭️ تجاوز الحساب ${turnIndex} لأنه غير متصل.`);
+    const sendingClient = client;
+    const sendingGeneration = clientGeneration;
 
-    this.currentTurnIndex = nextActive;
+    try {
+      await sendingClient.messaging.sendChannelMessage(Number(roomId), command);
 
-    return this.tryStartCurrentTurn();
-}
+      if (sendingGeneration === clientGeneration) {
+        originalLog(`🧢 [${botName}] ${command}`);
+      }
 
-    const state = this.getState(turnIndex);
+      return true;
+    } catch (error) {
+      const errorMessage = String(error?.message || error);
+      originalError(`❌ [${botName}] فشل الإرسال: ${errorMessage}`);
 
-    // ================== فحص الطاقة ==================
+      if (isDisconnectedError(error) && retryAfterReconnect && !accountState.isTerminated) {
+        isLoggedIn = false;
+        isReconnecting = false;
+        clientGeneration++;
+        cleanOldClient();
+        scheduleReconnect(`فقد الاتصال أثناء إرسال: ${command}`);
 
-    if (!state.energyReady) {
-      if (state.lastFinishedAt > 0) {
-        const elapsed =
-          Date.now() - state.lastFinishedAt;
+        const connected = await waitUntilLoggedIn(50000);
 
-        const remaining =
-          ENERGY_FALLBACK_MS - elapsed;
+        if (connected && client) {
+          console.log(`[${botName}] 🔁 عاد الاتصال، إعادة الأمر الفاشل مرة واحدة: ${command}`);
+          return sendDirectAccount(roomId, command, false);
+        }
+      }
 
-        if (remaining <= 0) {
-          state.energyReady = true;
+      return false;
+    }
+  }
 
-          console.log(
-            `✅ [طاقة احتياطية] ${currentBot.config.name} جاهز لأن 11 دقيقة مرت منذ نهاية سباقه.`
-          );
+  // ==================================================
+  // مهام المدينة: الصناديق والجهاز
+  // ==================================================
 
-        } else {
-          console.log(
-            `⏳ [طاقة] ${currentBot.config.name} لم ترجع طاقته بعد، ننتظر رسالة الطاقة أو ${Math.ceil(remaining / 1000)} ثانية.`
-          );
+  async function processBox(goldenBoxes, silverBoxes, bronzeBoxes, points, notReady) {
+    let g = goldenBoxes;
+    let s = silverBoxes;
+    let b = bronzeBoxes;
 
-          this.scheduleEnergyFallback(
-            turnIndex,
-            remaining
-          );
+    const send = async command => {
+      if (accountState.isTerminated) return false;
+      const sent = await safeSendAccount(CHECK_ROOM_ID, command);
+      await sleep(2000);
+      return sent;
+    };
 
+    if (notReady) {
+      while (g > 0 && !accountState.isTerminated) {
+        await send('!مد صندوق فتح ذهبي');
+        g--;
+      }
+
+      while (s > 0 && !accountState.isTerminated) {
+        await send('!مد صندوق فتح فضي');
+        s--;
+      }
+
+      while (b > 0 && !accountState.isTerminated) {
+        await send('!مد صندوق فتح برونزي');
+        b--;
+      }
+
+      return;
+    }
+
+    let need = Math.max(0, 42 - points);
+
+    while (need > 0 && !accountState.isTerminated) {
+      if (need >= 4 && g > 0) {
+        await send('!مد صندوق فتح ذهبي');
+        g--;
+        need -= 4;
+      } else if (need >= 2 && s > 0) {
+        await send('!مد صندوق فتح فضي');
+        s--;
+        need -= 2;
+      } else if (need >= 1 && b > 0) {
+        await send('!مد صندوق فتح برونزي');
+        b--;
+        need -= 1;
+      } else {
+        break;
+      }
+    }
+  }
+
+  async function getBoxStatus(attempt = 1) {
+    if (accountState.isTerminated || !client) return null;
+
+    return new Promise(async resolve => {
+      let isResolved = false;
+      let fallbackTimeout = null;
+
+      const listeningClient = client;
+      const listeningGeneration = clientGeneration;
+
+      const finish = result => {
+        if (isResolved) return;
+        isResolved = true;
+
+        try {
+          listeningClient.removeListener('message', handler);
+        } catch {
+          // تجاهل
+        }
+
+        if (fallbackTimeout) clearTimeout(fallbackTimeout);
+        resolve(result);
+      };
+
+      const handler = message => {
+        if (listeningGeneration !== clientGeneration) {
+          finish(null);
           return;
         }
 
+        const senderId = Number(message.sourceUserId || message.sourceSubscriberId || 0);
+        const targetChannelId = Number(
+          message.targetChannelId || message.channelId || message.groupId || 0
+        );
+        const body = typeof message.body === 'string' ? message.body : '';
+
+        if (
+          senderId === Number(CHECK_ROOM.targetUserId) &&
+          targetChannelId === Number(CHECK_ROOM.channelId) &&
+          body.includes('حالة الصناديق')
+        ) {
+          finish(body);
+        }
+      };
+
+      listeningClient.on('message', handler);
+
+      const commandSent = await safeSendAccount(CHECK_ROOM_ID, '!مد صندوق');
+      if (!commandSent) {
+        finish(null);
+        return;
+      }
+
+      fallbackTimeout = setTimeout(async () => {
+        if (isResolved) return;
+
+        try {
+          listeningClient.removeListener('message', handler);
+        } catch {
+          // تجاهل
+        }
+
+        isResolved = true;
+
+        if (attempt < 3 && !accountState.isTerminated) {
+          console.log(`[${botName}] ⚠️ تعليق في الفحص! إعادة المحاولة رقم ${attempt}...`);
+          await sleep(4000);
+          resolve(await getBoxStatus(attempt + 1));
+        } else {
+          resolve(null);
+        }
+      }, 12000);
+    });
+  }
+
+  async function sendBoxCommand() {
+    if (accountState.isTerminated) return;
+
+    console.log(`[${botName}] 🔍 [المرحلة 1] جاري إرسال أمر الفحص...`);
+
+    const firstReply = await getBoxStatus();
+
+    if (!firstReply) {
+      console.log(`[${botName}] 🚨 فشل الفحص! وضع الأمان 5 دقائق...`);
+      globalTimer = 300;
+      return;
+    }
+
+    let cleanBody = firstReply.replace(/[\u200B-\u200D\uFEFF\u200E\u200F\u202A-\u202E]/g, '');
+    let lines = cleanBody.split('\n');
+    let timerLine = lines.find(line => line.includes('الجهاز الزمني'));
+    let stateChanged = false;
+
+    if (timerLine) {
+      if (timerLine.includes('موقوف')) {
+        await safeSendAccount(CHECK_ROOM_ID, '!مد تشغيل');
+        await sleep(3000);
+        stateChanged = true;
+      } else if (timerLine.includes('غير نشط')) {
+        await safeSendAccount(CHECK_ROOM_ID, '!مد صندوق ضمان وقت');
+        await sleep(3000);
+        stateChanged = true;
+      }
+    }
+
+    if (stateChanged && !accountState.isTerminated) {
+      const finalReply = await getBoxStatus();
+
+      if (!finalReply) {
+        globalTimer = 300;
+        return;
+      }
+
+      cleanBody = finalReply.replace(/[\u200B-\u200D\uFEFF\u200E\u200F\u202A-\u202E]/g, '');
+      lines = cleanBody.split('\n');
+      timerLine = lines.find(line => line.includes('الجهاز الزمني'));
+    }
+
+    const guaranteeLine = lines.find(line => line.includes('الضمان') && !line.includes('نقاط'));
+    const isGuaranteeReady = guaranteeLine
+      ? guaranteeLine.includes('جاهز') && !guaranteeLine.includes('غير جاهز')
+      : false;
+
+    const boxesMatch = cleanBody.match(/برونزي:\s*(\d+)\s*\|\s*فضي:\s*(\d+)\s*\|\s*ذهبي:\s*(\d+)/);
+    const pointsMatch = cleanBody.match(/نقاط الضمان:\s*(\d+)\/50/);
+
+    const goldenBoxes = boxesMatch ? parseInt(boxesMatch[3], 10) : 0;
+    const silverBoxes = boxesMatch ? parseInt(boxesMatch[2], 10) : 0;
+    const bronzeBoxes = boxesMatch ? parseInt(boxesMatch[1], 10) : 0;
+    const points = pointsMatch ? parseInt(pointsMatch[1], 10) : 0;
+
+    await processBox(goldenBoxes, silverBoxes, bronzeBoxes, points, !isGuaranteeReady);
+
+    let tempSeconds = 0;
+
+    if (timerLine) {
+      if (timerLine.includes('غير نشط') || timerLine.includes('موقوف')) {
+        tempSeconds = 300;
       } else {
-        console.log(
-          `⏳ [طاقة] ${currentBot.config.name} لم ترجع طاقته بعد، ننتظر رسالة اكتمال الطاقة.`
-        );
+        const hoursMatch = timerLine.match(/(\d+)س/);
+        const minutesMatch = timerLine.match(/(\d+)د/);
+        const secondsMatch = timerLine.match(/(\d+)ث/);
 
-        return;
+        if (hoursMatch) tempSeconds += parseInt(hoursMatch[1], 10) * 3600;
+        if (minutesMatch) tempSeconds += parseInt(minutesMatch[1], 10) * 60;
+        if (secondsMatch) tempSeconds += parseInt(secondsMatch[1], 10);
+
+        tempSeconds += 5;
       }
     }
 
-    if (state.inRace) {
-      console.log(
-        `⏳ [سباق] ${currentBot.config.name} داخل سباق حاليًا.`
-      );
-
-      return;
-    }
-
-    // انتهى انتظار طاقة الحساب الحالي
-    this.clearEnergyWaitTimer();
-
-    // إغلاق الطاقة فور تشغيل الحساب
-    state.energyReady = false;
-    state.inRace = true;
-    state.lastStartedAt = Date.now();
-
-    // تفعيل القفل العام
-    this.isRaceRunning = true;
-    this.activeRaceIndex = turnIndex;
-
-    console.log(
-      `🎯 [${currentBot.config.name}] حان دوري، جاري الجلد...`
-    );
-
-    const sent = await currentBot.triggerFunc();
-
-    // إذا فشل الإرسال، نفك القفل حتى لا يتوقف النظام
-    if (!sent) {
-      console.error(
-        `❌ [${currentBot.config.name}] لم يتم إرسال أمر السباق بنجاح.`
-      );
-
-      state.inRace = false;
-      state.energyReady = true;
-
-      this.isRaceRunning = false;
-      this.activeRaceIndex = null;
-
-      return;
-    }
-
-    // تشغيل حماية انتظار نتيجة السباق
-    this.startRaceWatchdog(turnIndex);
+    globalTimer = tempSeconds > 0 ? tempSeconds : 300;
+    console.log(`[${botName}] ⏱️ الفحص انتهى -> الفحص القادم بعد ${globalTimer} ثانية.`);
   }
 
-  // ================== استقبال اكتمال الطاقة ==================
+  // ==================================================
+  // دورة مهام المدينة
+  // ==================================================
 
-  handleEnergyReady(accountIndex) {
-    const bot = this.clientsMap.get(accountIndex);
-    const state = this.getState(accountIndex);
+  async function mainActionLoop() {
+    let minuteCounter = 0;
 
-    // إذا كانت الطاقة مسجلة جاهزة مسبقًا، لا نكرر اللوق
-    if (state.energyReady) return;
+    while (!accountState.isTerminated) {
+      try {
+        minuteCounter++;
 
-    state.energyReady = true;
+        await safeSendAccount(PLAY_CHANNEL_ID, '!مد مهام');
+        await sleep(2000);
 
-    console.log(
-      `🔋 [${bot?.config?.name || accountIndex}] رجعت طاقته وصار جاهز.`
-    );
+        if (accountState.isTerminated) break;
 
-    // إذا الرسالة تخص الحساب صاحب الدور
-    if (
-      !this.isRaceRunning &&
-      accountIndex === this.currentTurnIndex
-    ) {
-      this.clearEnergyWaitTimer();
-      this.tryStartCurrentTurn();
+        if (minuteCounter === 3) {
+          await safeSendAccount(PLAY_CHANNEL_ID, '!مد اسرق');
+          await sleep(2000);
+
+          if (accountState.isTerminated) break;
+          minuteCounter = 0;
+        }
+
+        // أمر الإيداع ثابت داخل دورة المدينة بعد حذف cmd
+        await safeSendAccount(PLAY_CHANNEL_ID, '!مد تحالف ايداع كل');
+        await sleep(61000);
+      } catch (error) {
+        console.error(`[${botName}] ❌ خطأ في دورة المدينة:`, error?.message || error);
+        await sleep(5000);
+      }
     }
   }
 
-  // ================== استقبال انتهاء السباق ==================
-
-  async handleRaceEndMessage(body) {
-    body = cleanText(body);
-
-    if (!body.includes('انتهى السباق')) return;
-
-    const extractedId =
-      extractLastIdFromRaceMessage(body);
-
-    if (!extractedId) return;
-
-    const now = Date.now();
-
-    // منع نفس النتيجة من المعالجة أكثر من مرة
-    if (
-      this.lastRaceId === extractedId &&
-      now - this.lastRaceTime < 5000
-    ) {
-      return;
+  async function openBoxLoop() {
+    while (!accountState.isTerminated) {
+      try {
+        await safeSendAccount(CHECK_ROOM_ID, '!مد صندوق فتح');
+        await sleep(500000);
+      } catch (error) {
+        console.error(`[${botName}] ❌ خطأ في دورة فتح الصناديق:`, error?.message || error);
+        await sleep(5000);
+      }
     }
-
-    const finishedBot =
-      [...this.clientsMap.values()].find(
-        bot =>
-          String(bot.config.id) ===
-          String(extractedId)
-      );
-
-    if (!finishedBot) return;
-
-    const finishedIndex =
-      finishedBot.config.index;
-
-    // لا نعتمد نتيجة تخص حسابًا غير الحساب النشط
-    if (this.activeRaceIndex !== finishedIndex) {
-      return;
-    }
-
-    // نسجل منع التكرار بعد التأكد من أن النتيجة صحيحة
-    this.lastRaceId = extractedId;
-    this.lastRaceTime = now;
-
-    const finishedState =
-      this.getState(finishedIndex);
-
-    finishedState.inRace = false;
-    finishedState.energyReady = false;
-
-    // بداية احتساب 11 دقيقة من لحظة انتهاء السباق
-    finishedState.lastFinishedAt = Date.now();
-
-    console.log(
-      `🏁 [السباق] الحساب ${finishedBot.config.name} أنهى السباق.`
-    );
-
-    this.clearRaceWatchdog();
-
-    this.isRaceRunning = false;
-    this.activeRaceIndex = null;
-
-    // الانتقال للحساب التالي بالترتيب
-    const nextActiveIndex = getNextActiveIndex(finishedIndex);
-
-if (nextActiveIndex === null) {
-  console.log('❌ لا يوجد حساب مفعّل للانتقال إليه.');
-  return;
-}
-
-this.currentTurnIndex = nextActiveIndex;
-
-    this.tryStartCurrentTurn();
-  }
-}
-
-const raceManager = new RaceManager();
-
-// =========================================================================
-// ================== 🤖 تشغيل الحسابات ==================
-// =========================================================================
-
-function createBot(config) {
-  const client = new WOLF();
-
-  // ================== إرسال أمر السباق ==================
-
-  async function triggerRaceCommand() {
-    return await globalQueue.add(
-      client,
-      config.sChannel,
-      `!س جلد خاص ${config.id}`,
-      config.name
-    );
   }
 
-  // ================== استقبال الرسائل ==================
+  async function checkLoop() {
+    while (!accountState.isTerminated) {
+      try {
+        const waitSeconds = globalTimer > 0 ? globalTimer : 300;
+        await sleep(waitSeconds * 1000);
 
-  async function handleIncomingMessage(message) {
-    try {
-      const senderId = getSenderId(message);
-      const roomId = getRoomId(message);
+        if (accountState.isTerminated) break;
+        await sendBoxCommand();
+      } catch (error) {
+        console.error(`[${botName}] ❌ خطأ في دورة الفحص:`, error?.message || error);
+        await sleep(5000);
+      }
+    }
+  }
 
-      let body = getMessageText(message);
+  async function stealLoop() {
+    if (!STEAL_ROOM_ID || STEAL_ROOM_ID <= 0) return;
 
-      if (!body) return;
+    while (!accountState.isTerminated) {
+      try {
+        await safeSendAccount(STEAL_ROOM_ID, '!مد سرقة 9993');
+        await sleep((30 * 60 * 1000) + 3000);
+      } catch (error) {
+        console.error(`[${botName}] ❌ خطأ في دورة سرقة المدينة:`, error?.message || error);
+        await sleep(5000);
+      }
+    }
+  }
 
-      // لا يستقبل إلا من بوت السباق
-      if (
-        senderId !== Number(TRACKED_BOT_ID)
-      ) {
-        return;
+  // ==================================================
+  // دورة مهام الطائرة — غرفة 569
+  // ==================================================
+
+  async function airplaneLoop() {
+    while (!accountState.isTerminated) {
+      const cycleStartedAt = Date.now();
+
+      try {
+        await safeSendAccount(AIRPLANE_ROOM_ID, '!ط قصف');
+
+        if (accountState.isTerminated) break;
+
+        if (accountIndex === 1) {
+          await sleep(2000);
+          await safeSendAccount(AIRPLANE_ROOM_ID, '!ط هدية 20300554 2000');
+
+          // بعد الهدية بـ7 ثوانٍ: إيداع الخزينة
+          await sleep(7000);
+          await safeSendAccount(AIRPLANE_ROOM_ID, '!ط خزينة إيداع كل');
+
+          // يصبح الهجوم بعد 10 ثوانٍ من الهدية
+          await sleep(3000);
+          await safeSendAccount(AIRPLANE_ROOM_ID, '!ط هجوم 20300554');
+        } else {
+          await sleep(2000);
+          await safeSendAccount(AIRPLANE_ROOM_ID, '!ط هدية 38770375 2000');
+        }
+      } catch (error) {
+        console.error(`[${botName}] ❌ خطأ في دورة الطائرة:`, error?.message || error);
       }
 
-      body = cleanText(body);
-
-      // رسالة الطاقة الخاصة بكل حساب
-      if (isEnergyReadyMessage(body)) {
-        raceManager.handleEnergyReady(
-          config.index
-        );
-
-        return;
-      }
-
-      // رسالة انتهاء السباق الموجودة في الروم
-      if (
-        roomId === Number(RACE_ROOM_ID) &&
-        body.includes('انتهى السباق')
-      ) {
-        await raceManager.handleRaceEndMessage(
-          body
-        );
-      }
-
-    } catch (err) {
-      console.error(
-        `❌ [${config.name}] خطأ استقبال: ${err.message}`
-      );
+      const elapsed = Date.now() - cycleStartedAt;
+      await sleep(Math.max(1000, (8 * 60 * 1000) - elapsed));
     }
   }
 
-  // نستقبل من الحدثين لأن بعض الرسائل قد تصل بأحدهما فقط
-  client.on(
-    'message',
-    handleIncomingMessage
-  );
+  // دورات قراند أصبحت مركزية خارج createBot لضمان ترتيب الحسابات.
 
-  client.on(
-    'groupMessage',
-    handleIncomingMessage
-  );
+  // ==================================================
+  // الإيقاف بعد 5 ساعات و58 دقيقة
+  // ==================================================
 
-  // ================== جاهزية الحساب ==================
+  function startStopTimer() {
+    if (stopTimerStarted) return;
+    stopTimerStarted = true;
 
-  client.on('ready', () => {
-    console.log(`✅ ${config.name} متصل.`);
+    setTimeout(async () => {
+      console.log(`[${botName}] 🛑 مضت 5 ساعات و58 دقيقة! تجهيز الإيقاف...`);
 
-    raceManager.registerClient(
-      config.index,
-      config,
-      client,
-      triggerRaceCommand
-    );
+      try {
+        // أمر الإيقاف يخص مهام المدينة فقط
+        if (isEnabled(CITY_ACCOUNTS, accountIndex)) {
+          if (!isLoggedIn || !client) {
+            isLoggedIn = false;
+            isReconnecting = false;
+            clientGeneration++;
+            cleanOldClient();
 
-    // بدء الدورة من الحساب الأول
-if (config.index === getFirstActiveIndex()) {
-  setTimeout(
-    () => raceManager.start(),
-    5000
-  );
-}
+            await loginWithFreshClient('الدخول لإرسال أمر الإيقاف');
+            await waitUntilLoggedIn(50000);
+          }
+
+          await safeSendAccount(CHECK_ROOM_ID, '!مد ايقاف', true);
+        }
+      } catch (error) {
+        console.error(`[${botName}] ❌ خطأ أثناء الإيقاف:`, error?.message || error);
+      } finally {
+        accountState.isTerminated = true;
+        isLoggedIn = false;
+        isReconnecting = false;
+
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        if (readyTimeout) clearTimeout(readyTimeout);
+
+        clientGeneration++;
+        cleanOldClient();
+
+        console.log(`[${botName}] 🛑 تم إنهاء عمل الحساب.`);
+      }
+    }, 21480000);
+  }
+
+  loginWithFreshClient('التشغيل الأول').catch(error => {
+    console.error(`[${botName}] ❌ فشل تشغيل الحساب:`, error?.message || error);
+    isLoggedIn = false;
+    isReconnecting = false;
+    scheduleReconnect('فشل التشغيل الأول');
   });
-
-  // ================== تسجيل الدخول ==================
-
-  try {
-    const loginResult = client.login(
-      config.email,
-      config.password
-    );
-
-    if (
-      loginResult &&
-      typeof loginResult.catch === 'function'
-    ) {
-      loginResult.catch((err) => {
-        console.error(
-          `❌ [${config.name}] فشل تسجيل الدخول: ${err.message}`
-        );
-      });
-    }
-
-  } catch (err) {
-    console.error(
-      `❌ [${config.name}] خطأ تسجيل الدخول: ${err.message}`
-    );
-  }
 }
 
-// =========================================================================
-// ================== تشغيل الحسابات بفاصل 4 ثوانٍ ==================
-// =========================================================================
+// ==================================================
+// تشغيل الحسابات بفاصل ثانيتين
+// ==================================================
 
-let loginOrder = 0;
+ACCOUNTS.forEach((acc, index) => {
+  const playerName = acc.allowedPlayers[0];
+  const roomSettings = specialUsersSet.has(playerName) ? SECOND_ROOM : MAIN_ROOM;
 
-ACCOUNTS.forEach((account) => {
-  if (!isAccountActive(account.index)) {
-    console.log(`⏸️ الحساب ${account.name} متوقف.`);
-    return;
-  }
+  const finalConfig = {
+    ...acc,
+    channelId: roomSettings.channelId,
+    targetUserId: roomSettings.targetUserId
+  };
 
-  setTimeout(
-    () => createBot(account),
-    loginOrder * 4000
-  );
+  setTimeout(() => {
+    if (!finalConfig.email || !finalConfig.password) {
+      originalError(
+        `❌ [${playerName}] لم يتم تشغيل الحساب لأن U_MAIL_${index + 1} أو U_PASS_${index + 1} غير موجود.`
+      );
+      return;
+    }
 
-  loginOrder++;
+    createBot(finalConfig);
+  }, index * 2000);
 });
